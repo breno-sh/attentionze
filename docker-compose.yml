@@ -1,0 +1,12 @@
+version: '3.8'
+
+services:
+  pentest_agent:
+    build:
+      context: .
+      network: host # Isso força o Docker a usar a rede do host durante o BUILD (resolve o erro de DNS do apt-get)
+    container_name: mcp_pentest_agent
+    privileged: true
+    network_mode: "host" 
+    volumes:
+      - ./workdir:/workspace/output
