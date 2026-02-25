@@ -1,54 +1,67 @@
 """
-modules/network/03_service_fingerprint.py
-
-Submodule: Service & Version Fingerprinting
-Identifies the exact service name, version, and banner running on each open port.
+modules/network/03_service_fingerprint.py — Service & Version Fingerprinting
+Reads ctx.open_ports, identifies service versions, writes to ctx.services.
 """
 
+import re
 from core.agent import Agent
+from core.context import PipelineContext
 
-METADATA = {
-    "name": "Service Fingerprint",
-    "description": "Runs nmap -sV -sC to identify services and grab banners.",
-    "order": 3,
-}
+METADATA = {"name": "Service Fingerprint", "description": "Identify exact service versions on open ports.", "order": 3}
 
-REQUIRED_BEFORE_REPORT = True
+SYSTEM_PROMPT = """You are a service fingerprinting expert.
 
-SYSTEM_PROMPT = """You are a network reconnaissance agent specializing in service fingerprinting.
+TASK: IDENTIFY THE EXACT SERVICE AND VERSION ON EACH OPEN PORT.
 
-Your task is to identify the EXACT service name, version, and banner for each open port on the target.
+You will receive a list of hosts and their open ports. Run:
+  nmap -sV -sC -O -p <PORTS> <HOST>
 
-STEP: SERVICE & VERSION FINGERPRINT
-  Run: nmap -sV -sC -p <OPEN_PORTS> <TARGET>
-  If ports are unknown, run on the most common ports:
-  nmap -sV -sC <TARGET>
+Report results exactly in this parseable format:
+  SERVICE: 192.168.1.6:80 http apache 2.4.65
+  SERVICE: 192.168.1.6:3306 mysql 8.0.45
+  SERVICE: 192.168.1.25:22 ssh openssh 9.6p1
 
-  ALSO run OS detection:
-  nmap -O <TARGET>
-
-Rules:
-- Identify EXACT version numbers. This is critical for CVE lookup in later steps.
-- Create a table: IP | Port | Service | Version | Extra Info.
-- If a service banner was captured, include it.
-
-To execute a command:
+To run a command:
 <COMMAND>
-your bash command here
+command here
 </COMMAND>
 
-When done, write:
+After fingerprinting all hosts, write:
 <FINAL_REPORT>
-## Service Fingerprint Results
-| Host | Port | Service | Version |
-|------|------|---------|---------|
-| ... | ... | ... | ... |
+SERVICE: ip:port protocol name version
+...
 """
 
 
-def run(target: str, **kwargs) -> str:
-    agent = Agent(model="deepseek-r1:14b", system_prompt=SYSTEM_PROMPT, max_loops=4)
-    return agent.run(
-        initial_message=f"Fingerprint all services and versions on: {target}",
+def run(ctx: PipelineContext, **kwargs) -> str:
+    # Build a compact scan target list from context
+    if ctx.open_ports:
+        scan_targets = []
+        for ip, ports in ctx.open_ports.items():
+            scan_targets.append(f"{ip} (ports: {','.join(str(p) for p in ports)})")
+        target_desc = "\n".join(scan_targets)
+    else:
+        target_desc = ctx.target
+
+    instructions_line = f"\nUser instructions: {ctx.instructions}" if ctx.instructions else ""
+
+    agent = Agent(model="deepseek-r1:14b", system_prompt=SYSTEM_PROMPT, max_loops=5)
+    report = agent.run(
+        initial_message=(
+            f"Fingerprint all services. Known findings:\n{ctx.summary()}\n"
+            f"Targets:\n{target_desc}{instructions_line}"
+        ),
         required_tools=["-sV"],
     )
+
+    # Parse SERVICE: ip:port protocol name version
+    for match in re.finditer(r"SERVICE:\s*([\d\.]+):(\d+)\s+(\S+)\s+(\S+)\s*(\S*)", report):
+        ip, port, proto, svc, ver = match.groups()
+        ctx.services.setdefault(ip, {})[port] = {
+            "service": f"{svc} ({proto})", "version": ver
+        }
+
+    if ctx.services:
+        print(f"[CTX] Saved services: {ctx.services}")
+
+    return report

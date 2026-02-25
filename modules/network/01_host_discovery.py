@@ -1,49 +1,56 @@
 """
-modules/network/01_host_discovery.py
-
-Submodule: Host Discovery (Ping Sweep)
-Identifies which hosts are alive on the target subnet before running heavier scans.
+modules/network/01_host_discovery.py — Host Discovery
+Discovers alive hosts and writes them to ctx.live_hosts.
 """
 
+import re
 from core.agent import Agent
+from core.context import PipelineContext
 
-METADATA = {
-    "name": "Host Discovery",
-    "description": "Ping sweep with nmap -sn to find alive hosts in the subnet.",
-    "order": 1,
-}
-
-REQUIRED_BEFORE_REPORT = False  # This is an early step, no blocking needed.
+METADATA = {"name": "Host Discovery", "description": "Ping sweep to find alive hosts.", "order": 1}
 
 SYSTEM_PROMPT = """You are a network reconnaissance agent specializing in host discovery.
+Discover which hosts are alive in the provided subnet, following user instructions if given.
 
-Your ONLY task right now is to discover which hosts are alive in the provided subnet.
+TASK: HOST DISCOVERY
 
-STEP: HOST DISCOVERY
-  Run: nmap -sn <TARGET>
-  Also run: nmap -sn -PE -PP -PS21,22,80,443 <TARGET>
-  Goal: Find all live IP addresses. Report the list clearly.
+Run at least these two scans:
+  nmap -sn <TARGET>
+  nmap -sn -PE -PP -PS21,22,80,443 <TARGET>
 
-Rules:
-- Run nmap twice with different probe methods to maximize discovery.
-- Do NOT run port scans or vulnerability scans. That is a different submodule.
-- After listing live hosts, write your final report.
+After running, respond ONLY with a <FINAL_REPORT> listing the discovered IPs, one per line.
+Format the IP list exactly like this so it can be parsed:
+  LIVE: 192.168.1.1
+  LIVE: 192.168.1.6
 
-To execute a command:
+To run a command:
 <COMMAND>
-your bash command here
+command here
 </COMMAND>
 
-When done, write:
+After scanning, immediately write:
 <FINAL_REPORT>
-## Live Hosts Found
-- 192.168.x.x
-- ...
+LIVE: x.x.x.x
+LIVE: x.x.x.x
 """
 
 
-def run(target: str, **kwargs) -> str:
+def run(ctx: PipelineContext, **kwargs) -> str:
+    # Skip if hosts already discovered upstream
+    if ctx.live_hosts:
+        print(f"[SKIP] live_hosts already in context: {ctx.live_hosts}")
+        return f"Skipped — already found: {ctx.live_hosts}"
+
+    instructions_line = f"User instructions: {ctx.instructions}" if ctx.instructions else ""
     agent = Agent(model="deepseek-r1:14b", system_prompt=SYSTEM_PROMPT, max_loops=4)
-    return agent.run(
-        initial_message=f"Discover all alive hosts in the subnet: {target}",
+    report = agent.run(
+        initial_message=f"Discover all alive hosts in: {ctx.target}. {instructions_line}"
     )
+
+    # Parse LIVE: IPs from report and persist to context
+    ips = re.findall(r"LIVE:\s*([\d\.]+)", report)
+    if ips:
+        ctx.live_hosts = ips
+        print(f"[CTX] Saved {len(ips)} live hosts to context: {ips}")
+
+    return report

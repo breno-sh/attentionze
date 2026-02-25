@@ -1,53 +1,62 @@
 """
-modules/network/02_port_scan.py
-
-Submodule: Stealth Port Scan (Full Port Range)
-Runs a SYN stealth scan across all 65535 ports to find open services.
+modules/network/02_port_scan.py — Stealth Port Scan
+Reads ctx.live_hosts (from step 1) and writes open ports to ctx.open_ports.
 """
 
+import re
 from core.agent import Agent
+from core.context import PipelineContext
 
-METADATA = {
-    "name": "Port Scan",
-    "description": "Stealth SYN scan on all ports (-p-) to map the attack surface.",
-    "order": 2,
-}
+METADATA = {"name": "Port Scan", "description": "SYN stealth scan on all ports.", "order": 2}
 
-REQUIRED_BEFORE_REPORT = True
+SYSTEM_PROMPT = """You are a network port scanning agent.
 
-SYSTEM_PROMPT = """You are a network reconnaissance agent specializing in port scanning.
+TASK: STEALTH FULL-PORT SCAN
 
-Your task is to perform a stealthy, complete port scan on the provided target(s).
+You will receive a list of known live hosts. Scan ALL 65535 TCP ports on them.
 
-STEP: STEALTH PORT SCAN (ALL PORTS)
-  Run: nmap -sS -p- -T4 --open <TARGET>
-  Goal: Discover ALL open TCP ports. Use -T4 for acceptable speed.
-  
-  OPTIONAL (if IPs are known to be up):
-  Run: nmap -sS -p- --open --min-rate=1000 <TARGET>
+Mandatory commands:
+  nmap -sS -p- -T4 --open <HOSTS>
 
-Rules:
-- You MUST scan all 65535 ports. Do NOT limit to top 1000.
-- Present results in a table: IP | Port | State | Service.
-- Do NOT start service identification here. That's the next submodule.
+Report results exactly like this so they can be parsed:
+  PORT: 192.168.1.6:80
+  PORT: 192.168.1.6:3306
+  PORT: 192.168.1.25:22
 
-To execute a command:
+To run a command:
 <COMMAND>
-your bash command here
+command here
 </COMMAND>
 
-When done, write:
+After scanning, write:
 <FINAL_REPORT>
-## Open Ports Discovered
-| Host | Port | State |
-|------|------|-------|
-| ... | ... | open |
+PORT: x.x.x.x:NNN
+PORT: x.x.x.x:NNN
 """
 
 
-def run(target: str, **kwargs) -> str:
+def run(ctx: PipelineContext, **kwargs) -> str:
+    # Use known live hosts from ctx; fallback to full target
+    hosts = " ".join(ctx.live_hosts) if ctx.live_hosts else ctx.target
+
+    # Build instruction from context + natural language
+    instructions_line = f"\nUser instructions: {ctx.instructions}" if ctx.instructions else ""
+
     agent = Agent(model="deepseek-r1:14b", system_prompt=SYSTEM_PROMPT, max_loops=4)
-    return agent.run(
-        initial_message=f"Perform a stealthy full-port SYN scan on: {target}",
-        required_tools=["-sS", "-p-"],
+    report = agent.run(
+        initial_message=(
+            f"Scan all ports on: {hosts}.{instructions_line}\n"
+            f"Context: {ctx.summary()}"
+        ),
+        required_tools=["-p-"],
     )
+
+    # Parse PORT: IP:port lines and persist to ctx.open_ports
+    for match in re.finditer(r"PORT:\s*([\d\.]+):(\d+)", report):
+        ip, port = match.group(1), int(match.group(2))
+        ctx.open_ports.setdefault(ip, []).append(port)
+
+    if ctx.open_ports:
+        print(f"[CTX] Saved open_ports: {ctx.open_ports}")
+
+    return report

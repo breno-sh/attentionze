@@ -65,6 +65,7 @@ def main():
     )
     parser.add_argument("--mode", choices=available_modes, help="Security module to run (auto-discovered)")
     parser.add_argument("--target", help="Target IP, subnet, URL, or domain")
+    parser.add_argument("--instructions", default="", help="Natural language instructions (e.g. 'scan ports 80-443 only in stealth')")
     parser.add_argument("--service", default="", help="[exploit] Service name (e.g., mysql, openssh)")
     parser.add_argument("--port", default="", help="[exploit] Port number")
     parser.add_argument("--cve", default="", help="[exploit] CVE number to focus search")

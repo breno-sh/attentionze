@@ -1,63 +1,71 @@
 """
-modules/network/04_vuln_scan.py
-
-Submodule: Vulnerability Scan + CVE Correlation
-Runs NSE vuln scripts and correlates found services against known exploits in searchsploit.
+modules/network/04_vuln_scan.py — Vulnerability Scan & CVE Correlation
+Reads ctx.services and ctx.open_ports; writes findings to ctx.vulnerabilities.
 """
 
+import re
 from core.agent import Agent
+from core.context import PipelineContext
 
-METADATA = {
-    "name": "Vulnerability Scan & CVE Lookup",
-    "description": "Runs nmap --script vuln and searchsploit to find exploitable vulnerabilities.",
-    "order": 4,
-}
+METADATA = {"name": "Vulnerability Scan & CVE Lookup", "description": "NSE vuln scripts + searchsploit per service.", "order": 4}
 
-REQUIRED_BEFORE_REPORT = True
+SYSTEM_PROMPT = """You are a vulnerability analyst.
 
-SYSTEM_PROMPT = """You are a network vulnerability analyst.
-
-Your task is to find real, exploitable vulnerabilities in the target system using two mandatory techniques.
+TASK: Find exploitable vulnerabilities using BOTH techniques below.
 
 TECHNIQUE 1 — NSE VULNERABILITY SCRIPTS
-  Run: nmap --script vuln <TARGET>
-  Run: nmap --script "vuln and not brute" -p <OPEN_PORTS> <TARGET>
-  Goal: Run Nmap's built-in vulnerability detection scripts. Note every CVE they flag.
+  nmap --script vuln -p <PORTS> <HOST>
 
-TECHNIQUE 2 — CVE & EXPLOIT CORRELATION (for each service found)
-  For EACH service and version discovered, run:
-  searchsploit <service_name> <version>
-  Examples:
-    searchsploit openssh 9.6
-    searchsploit apache 2.4.65
-    searchsploit mysql 8.0
-  Goal: Find public exploits, PoCs, and their Exploit-DB IDs.
+TECHNIQUE 2 — CVE CORRELATION (for EACH service/version found)
+  searchsploit <service> <version>
+  (e.g.: searchsploit openssh 9.6, searchsploit apache 2.4.65, searchsploit mysql 8.0)
 
-Rules:
-- You MUST run searchsploit for every major service found.
-- Include CVE numbers, CVSS scores (if mentioned), and exploit-db links in your report.
-- Rate each finding: Critical / High / Medium / Low.
+Report each finding like this so it can be parsed:
+  VULN: 192.168.1.6:3306 mysql 8.0 CVE-2021-3569 HIGH "Unauth remote code execution"
+  VULN: 192.168.1.25:22 openssh 9.6 CVE-2023-38408 CRITICAL "Agent key exploitation"
 
-To execute a command:
+To run a command:
 <COMMAND>
-your bash command here
+command here
 </COMMAND>
 
-When done finding and correlating ALL vulnerabilities, write:
+After checking all services, write:
 <FINAL_REPORT>
-## Vulnerability & CVE Report
+## Vulnerability Report
 
-### Critical Findings
+### CRITICAL
 ...
 
-### High Findings
+### HIGH
 ...
+VULN: ip:port service version CVE SEVERITY "description"
 """
 
 
-def run(target: str, **kwargs) -> str:
-    agent = Agent(model="deepseek-r1:14b", system_prompt=SYSTEM_PROMPT, max_loops=6)
-    return agent.run(
-        initial_message=f"Run vulnerability scans and CVE correlation against: {target}",
+def run(ctx: PipelineContext, **kwargs) -> str:
+    instructions_line = f"\nUser instructions: {ctx.instructions}" if ctx.instructions else ""
+
+    agent = Agent(model="deepseek-r1:14b", system_prompt=SYSTEM_PROMPT, max_loops=8)
+    report = agent.run(
+        initial_message=(
+            f"Run vuln scans and CVE correlation. All known findings:\n{ctx.summary()}"
+            f"{instructions_line}"
+        ),
         required_tools=["--script vuln", "searchsploit"],
     )
+
+    # Parse VULN: lines and save to ctx.vulnerabilities
+    for match in re.finditer(
+        r"VULN:\s*([\d\.]+):(\d+)\s+(\S+)\s+(\S+)\s+(CVE-[\S]+)\s+(\S+)\s+\"([^\"]+)\"",
+        report
+    ):
+        ip, port, svc, ver, cve, severity, desc = match.groups()
+        ctx.vulnerabilities.append({
+            "host": ip, "port": port, "service": svc,
+            "version": ver, "cve": cve, "severity": severity, "description": desc
+        })
+
+    if ctx.vulnerabilities:
+        print(f"[CTX] Found {len(ctx.vulnerabilities)} vulnerabilities.")
+
+    return report
